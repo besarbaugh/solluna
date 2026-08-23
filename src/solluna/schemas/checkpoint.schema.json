@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "run_id", "sequence", "timestamp_utc", "summary", "artifacts", "tests", "next_step"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "run_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "sequence": {"type": "integer", "minimum": 1},
+    "timestamp_utc": {"type": "string", "format": "date-time", "maxLength": 64},
+    "summary": {"type": "string", "minLength": 1, "maxLength": 4000},
+    "artifacts": {"type": "array", "maxItems": 50, "items": {"type": "string", "minLength": 1, "maxLength": 500}},
+    "tests": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command", "outcome"],
+        "properties": {
+          "command": {"type": "string", "minLength": 1, "maxLength": 500},
+          "outcome": {"type": "string", "minLength": 1, "maxLength": 1000}
+        }
+      }
+    },
+    "next_step": {"type": "string", "minLength": 1, "maxLength": 2000}
+  }
+}

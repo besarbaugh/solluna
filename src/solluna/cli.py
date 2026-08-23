@@ -1,35 +1,112 @@
-import argparse, json, hashlib, shutil, subprocess
+from __future__ import annotations
+
+import argparse
+import json
+import sys
 from pathlib import Path
-from .config import load_project_config, default_runtime_root
-from .contracts import ProjectState
-from .storage import atomic_write_json
-def main(argv=None):
-    p=argparse.ArgumentParser(prog="solluna"); sub=p.add_subparsers(dest="command",required=True)
-    r=sub.add_parser("register"); r.add_argument("--config",type=Path,required=True); r.add_argument("--handoff",type=Path,required=True)
-    for n in ("preflight","status","dashboard","recover","cycle"):
-        q=sub.add_parser(n); q.add_argument("project", nargs="?"); q.add_argument("--all", action="store_true"); q.add_argument("--once", action="store_true"); q.add_argument("--json", action="store_true")
-    e=sub.add_parser("enqueue"); e.add_argument("project"); e.add_argument("markdown",type=Path)
-    for n in ("pause","unpause","retry-review"):
-        q=sub.add_parser(n); q.add_argument("project"); q.add_argument("--reason",required=True)
-    args=p.parse_args(argv)
-    if args.command=="register":
-        c=load_project_config(args.config)
-        if args.handoff.stat().st_size > 24000: raise ValueError("handoff exceeds 24,000 bytes")
-        checkpoint=c.work_root/'.solluna'/'checkpoint.json'
-        ignored=subprocess.run(["git","-C",str(c.work_root),"check-ignore","-q",str(checkpoint.relative_to(c.work_root))]).returncode==0
-        if not ignored: raise ValueError("checkpoint path must be ignored")
-        root=default_runtime_root()/"projects"/c.project_id; root.mkdir(parents=True,exist_ok=True)
-        shutil.copyfile(args.config,root/"project.toml"); q=root/"queue"; q.mkdir(exist_ok=True); target=q/"000001-initial.md"; shutil.copyfile(args.handoff,target)
-        s=ProjectState(project_id=c.project_id); atomic_write_json(root/"state.json",s.to_dict()); return 0
-    if not args.project: return 0
-    root=default_runtime_root()/"projects"/args.project; state=json.loads((root/"state.json").read_text())
-    if args.command in ("status","preflight","dashboard"): print(json.dumps(state,indent=2)); return 0
-    if args.command == "pause":
-        state["stop_requested"]=True; state["review_required"]=True; state["last_error"]=args.reason; atomic_write_json(root/"state.json",state); return 0
-    if args.command == "retry-review":
-        state["review_required"]=False; state["stop_requested"]=False; state["status"]="RECOVERING"; state["last_error"]=args.reason; atomic_write_json(root/"state.json",state); return 0
-    if args.command == "unpause":
-        if state.get("review_required"): raise ValueError("review_required latch must be cleared by review or retry-review")
-        state["status"]="IDLE"; state["last_error"]=args.reason; atomic_write_json(root/"state.json",state); return 0
-    if args.command=="enqueue": shutil.copyfile(args.markdown,root/"queue"/"next.md"); return 0
-    return 0
+from typing import Any
+
+from .config import default_runtime_root
+from .contracts import ProjectStatus
+from .controller import Controller
+from .registry import preflight_project, register_project
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="solluna")
+    commands = parser.add_subparsers(dest="command", required=True)
+    register = commands.add_parser("register")
+    register.add_argument("--config", type=Path, required=True)
+    register.add_argument("--handoff", type=Path, required=True)
+    register.add_argument("--replace-config", action="store_true")
+    for name in ("preflight", "cycle", "recover"):
+        command = commands.add_parser(name)
+        command.add_argument("project", nargs="?")
+        command.add_argument("--all", action="store_true")
+        if name in {"cycle", "recover"}:
+            command.add_argument("--once", action="store_true")
+        if name == "preflight":
+            command.add_argument("--json", action="store_true")
+    for name in ("status", "dashboard"):
+        command = commands.add_parser(name)
+        command.add_argument("project")
+        command.add_argument("--json", action="store_true")
+    enqueue = commands.add_parser("enqueue")
+    enqueue.add_argument("project")
+    enqueue.add_argument("markdown", type=Path)
+    for name in ("pause", "unpause", "retry-review"):
+        command = commands.add_parser(name)
+        command.add_argument("project")
+        command.add_argument("--reason", required=True)
+    return parser
+
+
+def _project_ids(runtime_root: Path) -> list[str]:
+    projects = runtime_root / "projects"
+    return sorted(path.name for path in projects.iterdir() if path.is_dir()) if projects.exists() else []
+
+
+def _targets(args: argparse.Namespace, runtime_root: Path) -> list[str]:
+    if getattr(args, "all", False):
+        if getattr(args, "project", None):
+            raise ValueError("PROJECT and --all are mutually exclusive")
+        return _project_ids(runtime_root)
+    project = getattr(args, "project", None)
+    if not project:
+        raise ValueError("PROJECT or --all is required")
+    return [project]
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    runtime_root = default_runtime_root()
+    try:
+        if args.command == "register":
+            register_project(
+                args.config,
+                args.handoff,
+                runtime_root,
+                replace_config=args.replace_config,
+            )
+            return 0
+        if args.command == "preflight":
+            results = [preflight_project(runtime_root / "projects" / item) for item in _targets(args, runtime_root)]
+            if args.json:
+                print(json.dumps(results[0] if len(results) == 1 else results, indent=2, sort_keys=True))
+            else:
+                for result in results:
+                    print(f"{result['project_id']}: ok")
+            return 0
+        if args.command in {"cycle", "recover"}:
+            targets = _targets(args, runtime_root)
+            paused = False
+            for project_id in targets:
+                controller = Controller(runtime_root, project_id)
+                state = controller.cycle() if args.command == "cycle" else controller.recover()
+                paused = paused or state.status is ProjectStatus.PAUSED
+            return 0 if args.all else (2 if paused else 0)
+        controller = Controller(runtime_root, args.project)
+        if args.command == "status":
+            state = controller.status().to_dict()
+            print(json.dumps(state, indent=2, sort_keys=True) if args.json else f"{args.project}: {state['status']}")
+            return 0
+        if args.command == "dashboard":
+            markdown, value = controller.dashboard()
+            print(json.dumps(value, indent=2, sort_keys=True) if args.json else markdown, end="" if not args.json else "\n")
+            return 0
+        if args.command == "enqueue":
+            controller.enqueue(args.markdown)
+            return 0
+        if args.command == "pause":
+            controller.pause(args.reason)
+            return 0
+        if args.command == "unpause":
+            controller.unpause(args.reason)
+            return 0
+        if args.command == "retry-review":
+            controller.retry_review(args.reason)
+            return 0
+        raise ValueError(f"unknown command: {args.command}")
+    except Exception as error:
+        print(f"solluna: {type(error).__name__}: {error}", file=sys.stderr)
+        return 3
