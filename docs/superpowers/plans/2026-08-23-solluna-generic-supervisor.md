@@ -1,0 +1,5 @@
+# Generic SolLuna Long-Horizon Supervisor
+
+This handoff defines a generic Windows-only supervisor for arbitrary clean Git workspaces and Markdown handoffs. It packages a Python 3.11 CLI with durable atomic state, append-only events, project/global locks, bounded Luna write access, read-only Sol review, process recovery, privacy-filtered telemetry, budgets, preview-first scheduling, and test coverage. Projects begin paused; no live model call, external workspace mutation, contents-claim registration, or scheduled-task installation is performed during implementation.
+
+The public commands are `register`, `preflight`, `enqueue`, `cycle --all --once`, `recover --all --once`, `status`, `dashboard`, `pause`, `unpause`, and `retry-review`. Handoffs are immutable UTF-8 Markdown copies capped at 24,000 bytes. Approved leases are 30, 60, 90, 180, and 240 minutes. Codex invocation begins with `codex -a never -c windows.sandbox="elevated" exec`, uses ephemeral isolated processes, and never enables search, MCP, apps, `--add-dir`, or sandbox bypasses.
