@@ -385,6 +385,34 @@ class Controller:
             lease = decision["lease_minutes"]
             bounded_handoff = decision["next_handoff_markdown"]
             atomic_write_bytes(run_dir / "handoff.md", bounded_handoff.encode("utf-8"), replace=False)
+            execution_policy = (
+                "Unrestricted host, guest, browser, network, process, and filesystem operations "
+                "are allowed only when the immutable handoff authorizes them. External writes "
+                "are allowed, but read-only reference roots remain immutable."
+                if self.config.external_writes_allowed
+                else "Write only inside the configured work root. Do not perform external effects."
+            )
+            try:
+                probes = self._probe_evidence()
+                state.baseline_head = git_head(self.config.work_root)
+                state.baseline_worktree_digest = git_worktree_digest(self.config.work_root)
+                luna_prompt = render_luna_prompt(
+                    work_root=self.config.work_root,
+                    read_only_roots=", ".join(str(root) for root in self.config.read_only_roots),
+                    deadline=(datetime.now(UTC) + timedelta(minutes=lease)).isoformat().replace("+00:00", "Z"),
+                    checkpoint_path=self.config.checkpoint_path,
+                    run_id=run_id,
+                    checkpoint_schema=checkpoint_schema,
+                    probe_results=json.dumps(probes, sort_keys=True),
+                    execution_policy=execution_policy,
+                    handoff=bounded_handoff,
+                )
+                invocation = build_luna_invocation(self.config, run_dir / "luna-1", luna_prompt, lease)
+            except (Exception,) as error:
+                self._clear_active(state)
+                return self._pause_policy(
+                    state, f"pre-Luna validation failed: {type(error).__name__}: {error}"
+                )
             if state.active_approval_gates:
                 atomic_write_json(run_dir / "approval-consumption.json", {
                     "handoff_sha256": digest,
@@ -398,33 +426,8 @@ class Controller:
                 self._save(state)
             state.active_role = "luna"
             self._transition(state, ProjectStatus.READY, f"approved {lease}-minute lease")
-            try:
-                probes = self._probe_evidence()
-            except (Exception,) as error:
-                return self._pause_policy(state, f"pre-Luna preflight failed: {type(error).__name__}: {error}")
-            state.baseline_head = git_head(self.config.work_root)
-            state.baseline_worktree_digest = git_worktree_digest(self.config.work_root)
             state.daily_runs += 1
             self._transition(state, ProjectStatus.LUNA_RUNNING, "launch one Luna handoff")
-            execution_policy = (
-                "Unrestricted host, guest, browser, network, process, and filesystem operations "
-                "are allowed only when the immutable handoff authorizes them. External writes "
-                "are allowed, but read-only reference roots remain immutable."
-                if self.config.external_writes_allowed
-                else "Write only inside the configured work root. Do not perform external effects."
-            )
-            luna_prompt = render_luna_prompt(
-                work_root=self.config.work_root,
-                read_only_roots=", ".join(str(root) for root in self.config.read_only_roots),
-                deadline=(datetime.now(UTC) + timedelta(minutes=lease)).isoformat().replace("+00:00", "Z"),
-                checkpoint_path=self.config.checkpoint_path,
-                run_id=run_id,
-                checkpoint_schema=checkpoint_schema,
-                probe_results=json.dumps(probes, sort_keys=True),
-                execution_policy=execution_policy,
-                handoff=bounded_handoff,
-            )
-            invocation = build_luna_invocation(self.config, run_dir / "luna-1", luna_prompt, lease)
             monitor = RunMonitor(
                 self.config,
                 run_id,

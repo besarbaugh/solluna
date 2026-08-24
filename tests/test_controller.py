@@ -8,13 +8,23 @@ from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 
+from solluna import controller as controller_module
 from solluna.codex import CompletedCodexRun
+from solluna.contracts import ProjectStatus
 from solluna.controller import Controller
 from solluna.processes import identity
 from solluna.registry import register_project
 
 
-def _config(path: Path, work: Path, reference: Path, *, max_runs: int = 6, probes: str = "") -> Path:
+def _config(
+    path: Path,
+    work: Path,
+    reference: Path,
+    *,
+    max_runs: int = 6,
+    probes: str = "",
+    luna_sandbox: str = "danger-full-access",
+) -> Path:
     path.write_text(
         f'''schema_version = 1
 [project]
@@ -22,8 +32,8 @@ project_id = "pilot"
 work_root = "{work.as_posix()}"
 read_only_roots = ["{reference.as_posix()}"]
 initial_status = "PAUSED"
-external_writes_allowed = true
-luna_sandbox = "danger-full-access"
+external_writes_allowed = {"true" if luna_sandbox == "danger-full-access" else "false"}
+luna_sandbox = "{luna_sandbox}"
 web_search_enabled = true
 spending_allowed = false
 luna_model = "gpt-5.6-luna"
@@ -239,6 +249,63 @@ def test_budget_exhaustion_pauses_before_model_execution(tmp_path: Path, git_rep
     result = controller.cycle()
     assert result.status.value == "PAUSED"
     assert runner.roles == []
+
+
+def test_luna_validation_failure_pauses_without_active_state_or_consumption(
+    tmp_path: Path, git_repo: Path, monkeypatch
+) -> None:
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    handoff = _commit_handoff(git_repo)
+    runtime = tmp_path / "runtime"
+    register_project(
+        _config(
+            tmp_path / "project.toml",
+            git_repo,
+            reference,
+            luna_sandbox="workspace-write",
+        ),
+        handoff,
+        runtime,
+    )
+    controller = Controller(
+        runtime,
+        "pilot",
+        runner=FakeRunner([_completed(_sol("RUN", handoff="# Bounded", lease=30))]),
+    )
+    controller.unpause("authorized repository-only fixture")
+    meta_path = next((controller.project_dir / "queue").glob("*.meta.json"))
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta.update({"approval_gates": ["credential-bootstrap"], "approval_reason": "fixture"})
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    def reject_luna(*args, **kwargs):
+        before_launch = controller.status()
+        assert before_launch.status is ProjectStatus.SOL_SIZING
+        assert before_launch.active_role == "sol-size"
+        assert before_launch.daily_runs == 0
+        assert before_launch.consumed_approval_gates == []
+        raise RuntimeError("repository Git metadata validation rejected the launch")
+
+    monkeypatch.setattr(controller_module, "build_luna_invocation", reject_luna)
+
+    state = controller.cycle()
+    events = [
+        json.loads(line)
+        for line in (controller.project_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+
+    assert state.status is ProjectStatus.PAUSED
+    assert state.active_run_id is None
+    assert state.pending_review_run_id is None
+    assert state.active_role is None
+    assert state.active_pid is None
+    assert state.active_executable is None
+    assert state.active_process_created is None
+    assert state.daily_runs == 0
+    assert state.consumed_approval_gates == []
+    assert all(event["to"] != ProjectStatus.LUNA_RUNNING.value for event in events)
+    assert not list((controller.project_dir / "runs").glob("*/approval-consumption.json"))
 
 
 def test_worktree_change_disables_mechanical_luna_retry(tmp_path: Path, git_repo: Path) -> None:

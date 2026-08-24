@@ -58,7 +58,7 @@ max_tokens_per_run = 300000
 checkpoint_path = ".solluna/checkpoint.json"
 ```
 
-For a repository-only project, set `external_writes_allowed = false`, `luna_sandbox = "workspace-write"`, and choose whether read-only web search is needed. `danger-full-access` and external writes must be enabled together. Sol always launches with a read-only filesystem sandbox; when web search is enabled, both roles may use it.
+For a repository-only project, set `external_writes_allowed = false`, `luna_sandbox = "workspace-write"`, and choose whether read-only web search is needed. This lane supports a standard repository only: before launch, SolLuna grants Luna exactly the resolved `<work_root>/.git` directory and rejects a missing `.git`, a `.git` gitfile, symlink or reparse-point metadata, or any resolved Git metadata outside `work_root`. Linked worktrees are therefore unsupported in this lane; use a standard repository checkout. `danger-full-access` and external writes must be enabled together. Sol always launches with a read-only filesystem sandbox; when web search is enabled, both roles may use it.
 
 ## Codex launch contract
 

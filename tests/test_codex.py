@@ -5,6 +5,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 from solluna import codex as codex_module
 from solluna.codex import (
     CodexInvocation,
@@ -23,6 +25,16 @@ def _config(root: Path, reference: Path) -> ProjectConfig:
         read_only_roots=(reference,),
         external_writes_allowed=True,
         luna_sandbox="danger-full-access",
+        web_search_enabled=True,
+    )
+
+
+def _workspace_config(root: Path, reference: Path) -> ProjectConfig:
+    return ProjectConfig(
+        project_id="fixture",
+        work_root=root.resolve(),
+        read_only_roots=(reference.resolve(),),
+        luna_sandbox="workspace-write",
         web_search_enabled=True,
     )
 
@@ -87,6 +99,181 @@ def test_role_commands_are_ephemeral_isolated_and_do_not_expand_access(tmp_path:
         str(root),
         "-",
     )
+
+
+def test_workspace_write_grants_luna_only_the_contained_git_directory(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path / "repo"
+    reference = tmp_path / "reference"
+    root.mkdir()
+    reference.mkdir()
+    git_dir = root / ".git"
+    git_dir.mkdir()
+    monkeypatch.setattr("solluna.codex.shutil.which", lambda _: "C:/Tools/codex.exe")
+
+    luna = build_luna_invocation(_workspace_config(root, reference), tmp_path / "luna", "prompt", 30)
+    sol = build_sol_invocation(_workspace_config(root, reference), tmp_path / "sol", "prompt", "review")
+
+    assert luna.argv == (
+        "C:/Tools/codex.exe",
+        "-a",
+        "never",
+        "-c",
+        'windows.sandbox="elevated"',
+        "--search",
+        "exec",
+        "--ephemeral",
+        "--json",
+        "--ignore-rules",
+        "--output-schema",
+        str(luna.output_schema),
+        "--output-last-message",
+        str(luna.last_message),
+        "-m",
+        "gpt-5.6-luna",
+        "-c",
+        'model_reasoning_effort="high"',
+        "-s",
+        "workspace-write",
+        "--add-dir",
+        str(git_dir.resolve()),
+        "-C",
+        str(root.resolve()),
+        "-",
+    )
+    assert sol.argv == (
+        "C:/Tools/codex.exe",
+        "-a",
+        "never",
+        "-c",
+        'windows.sandbox="elevated"',
+        "--search",
+        "exec",
+        "--ephemeral",
+        "--json",
+        "--ignore-rules",
+        "--output-schema",
+        str(sol.output_schema),
+        "--output-last-message",
+        str(sol.last_message),
+        "-m",
+        "gpt-5.6-sol",
+        "-c",
+        'model_reasoning_effort="high"',
+        "-s",
+        "read-only",
+        "-C",
+        str(root.resolve()),
+        "-",
+    )
+    assert luna.argv.count("--add-dir") == 1
+    assert "--add-dir" not in sol.argv
+
+
+@pytest.mark.parametrize(
+    "git_setup, message",
+    [
+        ("missing", "requires a .git directory"),
+        ("file", "real .git directory"),
+    ],
+)
+def test_workspace_write_rejects_missing_or_gitfile_metadata(
+    tmp_path: Path, monkeypatch, git_setup: str, message: str
+) -> None:
+    root = tmp_path / "repo"
+    reference = tmp_path / "reference"
+    root.mkdir()
+    reference.mkdir()
+    if git_setup == "file":
+        (root / ".git").write_text("gitdir: C:/outside/.git/worktrees/repo\n", encoding="utf-8")
+    monkeypatch.setattr("solluna.codex.shutil.which", lambda _: pytest.fail("Codex must not launch"))
+
+    with pytest.raises(RuntimeError, match=message):
+        build_luna_invocation(_workspace_config(root, reference), tmp_path / "luna", "prompt", 30)
+
+
+def test_workspace_write_rejects_git_metadata_symlink_escape(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "repo"
+    reference = tmp_path / "reference"
+    outside = tmp_path / "outside-git"
+    root.mkdir()
+    reference.mkdir()
+    outside.mkdir()
+    try:
+        (root / ".git").symlink_to(outside, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"symlinks unavailable: {error}")
+    monkeypatch.setattr("solluna.codex.shutil.which", lambda _: pytest.fail("Codex must not launch"))
+
+    with pytest.raises(RuntimeError, match="symlink|outside work_root"):
+        build_luna_invocation(_workspace_config(root, reference), tmp_path / "luna", "prompt", 30)
+
+
+def test_workspace_write_rejects_resolved_git_metadata_outside_work_root(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path / "repo"
+    reference = tmp_path / "reference"
+    outside = tmp_path / "outside-git"
+    root.mkdir()
+    reference.mkdir()
+    outside.mkdir()
+    (root / ".git").mkdir()
+    config = _workspace_config(root, reference)
+    real_resolve = Path.resolve
+
+    def resolve(path: Path, strict: bool = False) -> Path:
+        if path == root / ".git":
+            return outside
+        return real_resolve(path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr("solluna.codex.shutil.which", lambda _: pytest.fail("Codex must not launch"))
+
+    with pytest.raises(RuntimeError, match="outside work_root"):
+        build_luna_invocation(config, tmp_path / "luna", "prompt", 30)
+
+
+def test_workspace_write_rejects_git_reparse_point(monkeypatch, tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    reference = tmp_path / "reference"
+    root.mkdir()
+    reference.mkdir()
+    (root / ".git").mkdir()
+    monkeypatch.setattr("solluna.codex._is_reparse_point", lambda _: True)
+    monkeypatch.setattr("solluna.codex.shutil.which", lambda _: pytest.fail("Codex must not launch"))
+
+    with pytest.raises(RuntimeError, match="reparse point"):
+        build_luna_invocation(_workspace_config(root, reference), tmp_path / "luna", "prompt", 30)
+
+
+def test_workspace_write_inspects_git_metadata_once_without_fail_open(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path / "repo"
+    reference = tmp_path / "reference"
+    root.mkdir()
+    reference.mkdir()
+    git_dir = root / ".git"
+    git_dir.mkdir()
+    real_lstat = Path.lstat
+    git_lstat_calls = 0
+
+    def lstat(path: Path):
+        nonlocal git_lstat_calls
+        if path == git_dir:
+            git_lstat_calls += 1
+            if git_lstat_calls > 1:
+                raise OSError("second metadata inspection must not be used")
+        return real_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr("solluna.codex.shutil.which", lambda _: "C:/Tools/codex.exe")
+
+    build_luna_invocation(_workspace_config(root, reference), tmp_path / "luna", "prompt", 30)
+
+    assert git_lstat_calls == 1
 
 
 def test_child_environment_preserves_inherited_values_and_prefers_builtin_powershell(
