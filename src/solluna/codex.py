@@ -167,12 +167,15 @@ def build_luna_invocation(
 ) -> CodexInvocation:
     if lease_minutes not in APPROVED_LEASES:
         raise ValueError("unapproved lease")
+    sandbox = config.luna_sandbox
+    if sandbox not in {"workspace-write", "danger-full-access"}:
+        sandbox = config.effective_luna_permission_profile
     return _build(
         config,
         run_dir,
         prompt,
         config.luna_model,
-        config.luna_sandbox,
+        sandbox,
         "luna-result.schema.json",
         lease_minutes,
         _contained_git_directory(config.work_root)

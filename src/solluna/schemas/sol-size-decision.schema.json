@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "mode", "verdict", "lease_minutes", "task_class", "reason_code", "summary", "acceptance_findings", "next_handoff_markdown", "human_question"],
+  "properties": {
+    "schema_version": {"const": 2},
+    "mode": {"const": "size"},
+    "verdict": {"enum": ["RUN", "BLOCKED"]},
+    "lease_minutes": {"type": ["integer", "null"]},
+    "task_class": {"type": "string", "maxLength": 100},
+    "reason_code": {"type": "string", "maxLength": 100},
+    "summary": {"type": "string", "maxLength": 4000},
+    "acceptance_findings": {"type": "array", "maxItems": 20, "items": {"type": "string", "maxLength": 500}},
+    "next_handoff_markdown": {"type": "string", "maxLength": 24000},
+    "human_question": {"type": "string", "maxLength": 1000}
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "verdict": {"const": "RUN"},
+        "lease_minutes": {"enum": [30, 60, 90, 180, 240]},
+        "next_handoff_markdown": {"minLength": 1},
+        "human_question": {"maxLength": 0}
+      }
+    },
+    {
+      "properties": {
+        "verdict": {"const": "BLOCKED"},
+        "lease_minutes": {"type": "null"},
+        "next_handoff_markdown": {"maxLength": 0},
+        "human_question": {"minLength": 1}
+      }
+    }
+  ]
+}

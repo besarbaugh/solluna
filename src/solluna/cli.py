@@ -25,8 +25,16 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--all", action="store_true")
         if name in {"cycle", "recover"}:
             command.add_argument("--once", action="store_true")
+            command.add_argument("--json", action="store_true")
         if name == "preflight":
             command.add_argument("--json", action="store_true")
+    checkpoint = commands.add_parser("checkpoint")
+    checkpoint_sub = checkpoint.add_subparsers(dest="checkpoint_command", required=True)
+    update = checkpoint_sub.add_parser("update")
+    update.add_argument("project")
+    update.add_argument("--run-id", dest="run_id", required=True)
+    update.add_argument("--sequence", type=int, required=True)
+    update.add_argument("--input", dest="input_path", type=Path, required=True)
     for name in ("status", "dashboard"):
         command = commands.add_parser(name)
         command.add_argument("project")
@@ -82,11 +90,42 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in {"cycle", "recover"}:
             targets = _targets(args, runtime_root)
             paused = False
+            reports = []
             for project_id in targets:
                 controller = Controller(runtime_root, project_id)
                 state = controller.cycle() if args.command == "cycle" else controller.recover()
                 paused = paused or state.status is ProjectStatus.PAUSED
-            return 0 if args.all else (2 if paused else 0)
+                reports.append({
+                    "project": project_id,
+                    "run_id": state.active_run_id,
+                    "status": state.status.value,
+                    "commit": state.final_head or state.baseline_head,
+                    "focused": (state.last_verification_payload or {}).get("focused_passed"),
+                    "full": (state.last_verification_payload or {}).get("full_passed"),
+                    "sol_verdict": state.last_verdict,
+                    "rejection_reason": state.last_rejection_reason,
+                    "human_question": state.last_verdict_payload.get("human_question") if state.last_verdict_payload else None,
+                    "next_action": state.last_error,
+                })
+            if args.json:
+                print(json.dumps(reports[0] if len(reports) == 1 else reports, indent=2, sort_keys=True))
+            else:
+                for report in reports:
+                    print(" ".join(f"{key}={value if value is not None else '-'}" for key, value in report.items()))
+            return 2 if paused else 0
+        if args.command == "checkpoint":
+            if args.checkpoint_command != "update":
+                raise ValueError("unknown checkpoint action")
+            controller = Controller(runtime_root, args.project)
+            state = controller.update_checkpoint(
+                run_id=args.run_id,
+                sequence=args.sequence,
+                input_path=args.input_path,
+            )
+            print(
+                f"checkpoint updated run_id={args.run_id} sequence={state.checkpoint_sequence}"
+            )
+            return 0
         controller = Controller(runtime_root, args.project)
         if args.command == "status":
             state = controller.status().to_dict()

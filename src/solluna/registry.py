@@ -20,6 +20,35 @@ from .storage import atomic_write_bytes, atomic_write_json, read_state
 MAX_HANDOFF_BYTES = 24_000
 
 
+def _compatible_v1_replacement(old: ProjectConfig, new: ProjectConfig, state: ProjectState) -> bool:
+    if old.schema_version != 1 or new.schema_version not in {1, 2}:
+        return True
+    if (
+        state.status is not ProjectStatus.PAUSED
+        or state.active_run_id is not None
+        or state.review_required is False
+    ):
+        return False
+    if new.schema_version == 2:
+        new_luna_sandbox = (
+            "danger-full-access"
+            if new.luna_permission_profile == ":danger-full-access"
+            else "workspace-write"
+        )
+    else:
+        new_luna_sandbox = new.luna_sandbox
+    return (
+        old.project_id == new.project_id
+        and old.work_root == new.work_root
+        and old.read_only_roots == new.read_only_roots
+        and old.checkpoint_path == new.checkpoint_path
+        and old.luna_sandbox == new_luna_sandbox
+        and old.external_writes_allowed == new.external_writes_allowed
+        and old.luna_model == new.luna_model
+        and old.sol_model == new.sol_model
+    )
+
+
 def _sha256_bytes(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
@@ -111,7 +140,7 @@ def register_project(
             if not replace_config:
                 raise ValueError(f"project is already registered: {config.project_id}")
             state = read_state(project_dir / "state.json", config.project_id)
-            if state.status is not ProjectStatus.PAUSED or state.active_run_id is not None:
+            if not _compatible_v1_replacement(load_registered_config(project_dir), config, state):
                 raise ValueError("configuration replacement requires a paused inactive project")
         else:
             project_dir.mkdir(parents=True)
@@ -191,6 +220,7 @@ def preflight_project(project_dir: Path) -> dict[str, Any]:
         "project_id": config.project_id,
         "work_root": str(config.work_root),
         "read_only_roots": [str(root) for root in config.read_only_roots],
+        "luna_permission_profile": config.luna_permission_profile,
         "luna_sandbox": config.luna_sandbox,
         "external_writes_allowed": config.external_writes_allowed,
         "web_search_enabled": config.web_search_enabled,
