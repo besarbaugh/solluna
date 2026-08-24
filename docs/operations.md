@@ -60,6 +60,12 @@ checkpoint_path = ".solluna/checkpoint.json"
 
 For a repository-only project, set `external_writes_allowed = false`, `luna_sandbox = "workspace-write"`, and choose whether read-only web search is needed. `danger-full-access` and external writes must be enabled together. Sol always launches with a read-only filesystem sandbox; when web search is enabled, both roles may use it.
 
+## Codex launch contract
+
+Each non-interactive Sol or Luna run loads the installed Codex user configuration so existing authentication and native Windows sandbox provisioning/trust state remain available. SolLuna passes `--ignore-rules` so user and project exec-policy rules cannot silently change the role contract. Approval remains `never`, the native Windows sandbox remains `elevated`, and each role keeps its configured model, explicit filesystem sandbox, web-search setting, ephemeral session, structured output, and isolated working directory.
+
+The Codex child receives a copy of the operator environment. Its `PATH` preserves all inherited entries except directories named `WindowsApps` (case-insensitive, at any path depth); on Windows, `%SystemRoot%\\System32\\WindowsPowerShell\\v1.0` is placed first so sandbox-launched PowerShell resolves to the built-in Windows PowerShell rather than a Microsoft Store shim. SolLuna does not modify the parent process environment.
+
 Registration copies the config, immutable handoff, handoff metadata/digest, and each probe manifest into the runtime directory. It ends paused and makes no model call:
 
 ```powershell

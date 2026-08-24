@@ -46,6 +46,33 @@ def _utc(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
+def _is_windows_apps_entry(entry: str) -> bool:
+    normalized = entry.strip().strip('"').replace("\\", "/")
+    return any(part.casefold() == "windowsapps" for part in normalized.split("/") if part)
+
+
+def _child_environment() -> dict[str, str]:
+    environment = os.environ.copy()
+    path_key = next((key for key in environment if key.casefold() == "path"), "PATH")
+    path_value = environment.get(path_key)
+    if path_value is None:
+        return environment
+
+    entries = [entry for entry in path_value.split(os.pathsep) if not _is_windows_apps_entry(entry)]
+    if os.name == "nt":
+        system_root = next(
+            (value for key, value in environment.items() if key.casefold() == "systemroot"),
+            None,
+        )
+        if system_root:
+            entries.insert(
+                0,
+                os.path.join(system_root, "System32", "WindowsPowerShell", "v1.0"),
+            )
+    environment[path_key] = os.pathsep.join(entries)
+    return environment
+
+
 def _build(
     config: ProjectConfig,
     run_dir: Path,
@@ -76,7 +103,7 @@ def _build(
         "exec",
         "--ephemeral",
         "--json",
-        "--ignore-user-config",
+        "--ignore-rules",
         "--output-schema",
         str(schema),
         "--output-last-message",
@@ -197,6 +224,7 @@ def run_invocation(
         stderr=subprocess.PIPE,
         shell=False,
         creationflags=creation_flags,
+        env=_child_environment(),
     )
     process_identity = identity(process.pid)
     atomic_write_json(

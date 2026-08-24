@@ -1,10 +1,18 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
-from solluna.codex import CodexInvocation, build_luna_invocation, build_sol_invocation, run_invocation
+from solluna import codex as codex_module
+from solluna.codex import (
+    CodexInvocation,
+    _child_environment,
+    build_luna_invocation,
+    build_sol_invocation,
+    run_invocation,
+)
 from solluna.contracts import ProjectConfig
 
 
@@ -29,21 +37,85 @@ def test_role_commands_are_ephemeral_isolated_and_do_not_expand_access(tmp_path:
     luna = build_luna_invocation(_config(root, reference), tmp_path / "luna", "prompt", 30)
     sol = build_sol_invocation(_config(root, reference), tmp_path / "sol", "prompt", "review")
 
-    assert luna.argv[:4] == ("C:/Tools/codex.exe", "-a", "never", "-c")
-    assert 'windows.sandbox="elevated"' in luna.argv
-    assert "--search" in luna.argv
-    assert luna.argv.count("exec") == 1
-    assert "--ephemeral" in luna.argv and "--json" in luna.argv and "--ignore-user-config" in luna.argv
-    assert luna.argv[luna.argv.index("-s") + 1] == "danger-full-access"
-    assert sol.argv[sol.argv.index("-s") + 1] == "read-only"
-    assert "--search" in sol.argv
-    forbidden = {"--add-dir", "--dangerously-bypass-approvals-and-sandbox", "resume", "--ignore-rules"}
-    assert forbidden.isdisjoint(luna.argv)
-    assert forbidden.isdisjoint(sol.argv)
-    assert "prompt" not in luna.argv and luna.argv[-1] == "-"
+    assert luna.argv == (
+        "C:/Tools/codex.exe",
+        "-a",
+        "never",
+        "-c",
+        'windows.sandbox="elevated"',
+        "--search",
+        "exec",
+        "--ephemeral",
+        "--json",
+        "--ignore-rules",
+        "--output-schema",
+        str(luna.output_schema),
+        "--output-last-message",
+        str(luna.last_message),
+        "-m",
+        "gpt-5.6-luna",
+        "-c",
+        'model_reasoning_effort="high"',
+        "-s",
+        "danger-full-access",
+        "-C",
+        str(root),
+        "-",
+    )
+    assert sol.argv == (
+        "C:/Tools/codex.exe",
+        "-a",
+        "never",
+        "-c",
+        'windows.sandbox="elevated"',
+        "--search",
+        "exec",
+        "--ephemeral",
+        "--json",
+        "--ignore-rules",
+        "--output-schema",
+        str(sol.output_schema),
+        "--output-last-message",
+        str(sol.last_message),
+        "-m",
+        "gpt-5.6-sol",
+        "-c",
+        'model_reasoning_effort="high"',
+        "-s",
+        "read-only",
+        "-C",
+        str(root),
+        "-",
+    )
 
 
-def test_nonblocking_runner_records_identity_events_usage_and_result(tmp_path: Path) -> None:
+def test_child_environment_preserves_inherited_values_and_prefers_builtin_powershell(
+    monkeypatch,
+) -> None:
+    inherited = os.environ.copy()
+    system_root_key = next(key for key in inherited if key.casefold() == "systemroot")
+    system_root = inherited.pop(system_root_key)
+    inherited["SYSTEMROOT"] = system_root
+    safe_path = [r"C:\Tools", r"C:\Users\me\WindowsApps", r"D:/WindowsApps", r"C:\Other\bin"]
+    for key in list(inherited):
+        if key.casefold() == "path":
+            inherited.pop(key)
+    inherited["PATH"] = os.pathsep.join(safe_path)
+    monkeypatch.setattr(codex_module.os, "environ", inherited)
+
+    child = _child_environment()
+
+    expected_powershell = os.path.join(system_root, "System32", "WindowsPowerShell", "v1.0")
+    assert child["PATH"] == os.pathsep.join(
+        [expected_powershell, r"C:\Tools", r"C:\Other\bin"]
+    )
+    assert set(child) == set(inherited)
+    for key, value in inherited.items():
+        if key.casefold() != "path":
+            assert child[key] == value
+
+
+def test_nonblocking_runner_records_identity_events_usage_and_result(tmp_path: Path, monkeypatch) -> None:
     run_dir = tmp_path / "run"
     code = (
         "import json,sys,time; sys.stdin.read(); "
@@ -61,9 +133,20 @@ def test_nonblocking_runner_records_identity_events_usage_and_result(tmp_path: P
         lease_minutes=1,
         poll_seconds=0.01,
     )
+    captured: dict[str, object] = {}
+    real_popen = codex_module.subprocess.Popen
+
+    def capture_popen(*args, **kwargs):
+        captured["argv"] = args[0]
+        captured["env"] = kwargs["env"]
+        return real_popen(*args, **kwargs)
+
+    monkeypatch.setattr(codex_module.subprocess, "Popen", capture_popen)
 
     result = run_invocation(invocation, graceful_stop_seconds=0.05, warning_probe=lambda: None)
 
+    assert captured["argv"] == invocation.argv
+    assert captured["env"] == _child_environment()
     launch = json.loads((run_dir / "launch.json").read_text(encoding="utf-8"))
     assert launch["pid"] == result.identity.pid
     assert launch["executable"] == result.identity.executable
