@@ -28,7 +28,7 @@ def test_approved_sizing_can_enter_ready(tmp_path) -> None:
     assert saved["status"] == ProjectStatus.READY.value
 
 
-def test_blocked_sizing_retires_the_active_queue_item(tmp_path) -> None:
+def test_blocked_sizing_leaves_the_active_queue_item_unconsumed(tmp_path) -> None:
     controller = _bare_controller(tmp_path)
     decision = {
         "verdict": "BLOCKED",
@@ -47,16 +47,16 @@ def test_blocked_sizing_retires_the_active_queue_item(tmp_path) -> None:
     result = controller._apply_sizing_blocked(state, decision, 2)
 
     assert result.status is ProjectStatus.PAUSED
-    assert result.queue_cursor == 2
-    assert result.active_run_id is None
-    assert result.pending_review_run_id is None
-    assert result.active_role is None
+    assert result.queue_cursor == 1
+    assert result.active_run_id == "run-2"
+    assert result.pending_review_run_id == "run-2"
+    assert result.active_role == "sol-size"
     assert result.last_verdict == "BLOCKED"
     assert result.last_verdict_payload == decision
     assert result.last_error == decision["human_question"]
 
 
-def test_complete_acceptance_uses_the_completed_luna_result(tmp_path) -> None:
+def test_partial_luna_result_is_evidence_not_a_mechanical_accept_gate(tmp_path) -> None:
     controller = _bare_controller(tmp_path)
     state = ProjectState(
         project_id="pilot",
@@ -68,15 +68,13 @@ def test_complete_acceptance_uses_the_completed_luna_result(tmp_path) -> None:
         checkpoint_sequence=2,
         last_verification_payload={"focused_passed": True, "full_passed": True},
     )
-    decision = {"verdict": "COMPLETE"}
-    luna_result = {"status": "complete"}
-
-    result = controller._apply_review_decision(
+    gates = controller._build_acceptance_gates(
         state,
-        decision,
-        3,
-        luna_result=luna_result,
+        verdict="ACCEPT",
+        evidence={"warnings": []},
+        verification_payload={"focused_passed": True, "full_passed": True},
+        luna_result={"status": "partial"},
+        sequence=3,
     )
 
-    assert result.status is ProjectStatus.COMPLETE
-    assert result.last_rejection_reason is None
+    assert "luna-incomplete" not in gates

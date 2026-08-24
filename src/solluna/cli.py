@@ -18,6 +18,9 @@ def _parser() -> argparse.ArgumentParser:
     register = commands.add_parser("register")
     register.add_argument("--config", type=Path, required=True)
     register.add_argument("--handoff", type=Path, required=True)
+    register.add_argument("--completion-contract", type=Path, required=True)
+    register.add_argument("--approve-gate", action="append", default=[])
+    register.add_argument("--approval-reason")
     register.add_argument("--replace-config", action="store_true")
     for name in ("preflight", "cycle", "recover"):
         command = commands.add_parser(name)
@@ -77,6 +80,9 @@ def main(argv: list[str] | None = None) -> int:
                 args.handoff,
                 runtime_root,
                 replace_config=args.replace_config,
+                completion_contract=args.completion_contract,
+                approval_gates=tuple(args.approve_gate),
+                approval_reason=args.approval_reason,
             )
             return 0
         if args.command == "preflight":
@@ -94,7 +100,9 @@ def main(argv: list[str] | None = None) -> int:
             for project_id in targets:
                 controller = Controller(runtime_root, project_id)
                 state = controller.cycle() if args.command == "cycle" else controller.recover()
-                paused = paused or state.status is ProjectStatus.PAUSED
+                paused = paused or (
+                    args.command == "cycle" and state.status is ProjectStatus.PAUSED
+                )
                 reports.append({
                     "project": project_id,
                     "run_id": state.active_run_id,

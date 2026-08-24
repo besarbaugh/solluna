@@ -76,6 +76,7 @@ def test_prompt_is_stable_lf_only_and_token_bounded() -> None:
         checkpoint_schema='{"sequence":"positive integer"}',
         probe_results="[]",
         execution_policy="Unrestricted host, guest, browser, and network operations are allowed only when the handoff authorizes them.",
+        approval_capabilities='{"approved_gates":["credential-bootstrap","rollback"]}',
     )
     assert prompt.startswith("SOL-LUNA ROLE: LUNA\n")
     assert "\r" not in prompt
@@ -83,6 +84,8 @@ def test_prompt_is_stable_lf_only_and_token_bounded() -> None:
     assert '"sequence":"positive integer"' in prompt
     assert "Unrestricted host, guest, browser, and network operations" in prompt
     assert "Never spend money" in prompt
+    assert "proceed within that exact authorization" in prompt
+    assert "credential-bootstrap" in prompt and "rollback" in prompt
     assert estimate_tokens(prompt) == (len(prompt) + 3) // 4
 
 
