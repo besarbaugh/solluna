@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import threading
 import time
@@ -46,6 +47,71 @@ def _utc(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
+def _is_windows_apps_entry(entry: str) -> bool:
+    normalized = entry.strip().strip('"').replace("\\", "/")
+    return any(part.casefold() == "windowsapps" for part in normalized.split("/") if part)
+
+
+def _child_environment() -> dict[str, str]:
+    environment = os.environ.copy()
+    path_key = next((key for key in environment if key.casefold() == "path"), "PATH")
+    path_value = environment.get(path_key)
+    if path_value is None:
+        return environment
+
+    entries = [entry for entry in path_value.split(os.pathsep) if not _is_windows_apps_entry(entry)]
+    if os.name == "nt":
+        system_root = next(
+            (value for key, value in environment.items() if key.casefold() == "systemroot"),
+            None,
+        )
+        if system_root:
+            entries.insert(
+                0,
+                os.path.join(system_root, "System32", "WindowsPowerShell", "v1.0"),
+            )
+    environment[path_key] = os.pathsep.join(entries)
+    return environment
+
+
+def _is_reparse_point(file_stat: os.stat_result) -> bool:
+    attributes = getattr(file_stat, "st_file_attributes", 0)
+    return bool(attributes & 0x400)
+
+
+def _contained_git_directory(work_root: Path) -> Path:
+    resolved_root = work_root.resolve(strict=True)
+    git_path = resolved_root / ".git"
+    try:
+        git_stat = git_path.lstat()
+    except FileNotFoundError as error:
+        raise RuntimeError(
+            f"repository-only Luna requires a .git directory at {git_path}"
+        ) from error
+    except OSError as error:
+        raise RuntimeError(f"cannot inspect repository Git metadata at {git_path}") from error
+
+    if stat.S_ISLNK(git_stat.st_mode) or _is_reparse_point(git_stat):
+        raise RuntimeError(f"repository Git metadata at {git_path} is a symlink or reparse point")
+    if not stat.S_ISDIR(git_stat.st_mode):
+        raise RuntimeError(
+            f"repository-only Luna requires a real .git directory at {git_path}; "
+            "linked worktree gitfiles are not supported"
+        )
+
+    try:
+        resolved_git = git_path.resolve(strict=True)
+    except OSError as error:
+        raise RuntimeError(f"cannot resolve repository Git metadata at {git_path}") from error
+    try:
+        resolved_git.relative_to(resolved_root)
+    except ValueError as error:
+        raise RuntimeError(
+            f"resolved Git metadata {resolved_git} is outside work_root {resolved_root}"
+        ) from error
+    return resolved_git
+
+
 def _build(
     config: ProjectConfig,
     run_dir: Path,
@@ -54,6 +120,7 @@ def _build(
     sandbox: str,
     schema_name: str,
     lease_minutes: int,
+    add_dir: Path | None = None,
 ) -> CodexInvocation:
     executable = shutil.which("codex")
     if executable is None:
@@ -76,7 +143,7 @@ def _build(
         "exec",
         "--ephemeral",
         "--json",
-        "--ignore-user-config",
+        "--ignore-rules",
         "--output-schema",
         str(schema),
         "--output-last-message",
@@ -87,10 +154,10 @@ def _build(
         f'model_reasoning_effort="{config.reasoning_effort}"',
         "-s",
         sandbox,
-        "-C",
-        str(config.work_root),
-        "-",
     ))
+    if add_dir is not None:
+        argv_parts.extend(("--add-dir", str(add_dir)))
+    argv_parts.extend(("-C", str(config.work_root), "-"))
     argv = tuple(argv_parts)
     return CodexInvocation(argv, prompt, run_dir, schema, last_message, lease_minutes, 2.0)
 
@@ -100,14 +167,20 @@ def build_luna_invocation(
 ) -> CodexInvocation:
     if lease_minutes not in APPROVED_LEASES:
         raise ValueError("unapproved lease")
+    sandbox = config.luna_sandbox
+    if sandbox not in {"workspace-write", "danger-full-access"}:
+        sandbox = config.effective_luna_permission_profile
     return _build(
         config,
         run_dir,
         prompt,
         config.luna_model,
-        config.luna_sandbox,
+        sandbox,
         "luna-result.schema.json",
         lease_minutes,
+        _contained_git_directory(config.work_root)
+        if config.luna_sandbox == "workspace-write"
+        else None,
     )
 
 
@@ -197,6 +270,7 @@ def run_invocation(
         stderr=subprocess.PIPE,
         shell=False,
         creationflags=creation_flags,
+        env=_child_environment(),
     )
     process_identity = identity(process.pid)
     atomic_write_json(

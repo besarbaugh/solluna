@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "historical_input_baseline": [
+    "tests/test_cli.py::test_cli_all_recovery_returns_zero_when_every_project_is_paused",
+    "tests/test_controller.py::test_cycle_sizes_runs_reviews_and_defers_accepted_continuation",
+    "tests/test_controller.py::test_complete_forbids_another_handoff",
+    "tests/test_controller.py::test_recovery_reviews_before_any_new_luna",
+    "tests/test_controller.py::test_safe_launch_retry_requires_unchanged_worktree",
+    "tests/test_controller.py::test_sol_review_failure_retries_once_then_pauses",
+    "tests/test_controller.py::test_invalid_lease_retries_sol_once_and_never_runs_luna",
+    "tests/test_controller.py::test_one_revision_is_queued_and_second_revision_pauses",
+    "tests/test_controller.py::test_worktree_change_disables_mechanical_luna_retry",
+    "tests/test_controller.py::test_warning_interruption_transitions_through_recovery_before_review",
+    "tests/test_controller.py::test_committed_luna_progress_is_reviewed_and_accepted",
+    "tests/test_telemetry.py::test_run_monitor_rejects_malformed_checkpoint_and_forbidden_effect_event"
+  ],
+  "strict_current_residual": []
+}

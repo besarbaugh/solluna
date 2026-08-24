@@ -58,17 +58,28 @@ max_tokens_per_run = 300000
 checkpoint_path = ".solluna/checkpoint.json"
 ```
 
-For a repository-only project, set `external_writes_allowed = false`, `luna_sandbox = "workspace-write"`, and choose whether read-only web search is needed. `danger-full-access` and external writes must be enabled together. Sol always launches with a read-only filesystem sandbox; when web search is enabled, both roles may use it.
+For a repository-only schema-v2 project, set `external_writes_allowed = false`, `luna_permission_profile = ":workspace"`, and choose whether read-only web search is needed. This lane supports a standard repository only: before launch, SolLuna grants Luna exactly the resolved `<work_root>/.git` directory and rejects a missing `.git`, a `.git` gitfile, symlink or reparse-point metadata, or any resolved Git metadata outside `work_root`. Linked worktrees are therefore unsupported in this lane; use a standard repository checkout. `:danger-full-access` and external writes must be enabled together. Sol always launches with a read-only filesystem sandbox; when web search is enabled, both roles may use it.
 
-Registration copies the config, immutable handoff, handoff metadata/digest, and each probe manifest into the runtime directory. It ends paused and makes no model call:
+## Codex launch contract
+
+Each non-interactive Sol or Luna run loads the installed Codex user configuration so existing authentication and native Windows sandbox provisioning/trust state remain available. SolLuna passes `--ignore-rules` so user and project exec-policy rules cannot silently change the role contract. Approval remains `never`, the native Windows sandbox remains `elevated`, and each role keeps its configured model, explicit filesystem sandbox, web-search setting, ephemeral session, structured output, and isolated working directory.
+
+The Codex child receives a copy of the operator environment. Its `PATH` preserves all inherited entries except directories named `WindowsApps` (case-insensitive, at any path depth); on Windows, `%SystemRoot%\\System32\\WindowsPowerShell\\v1.0` is placed first so sandbox-launched PowerShell resolves to the built-in Windows PowerShell rather than a Microsoft Store shim. SolLuna does not modify the parent process environment.
+
+Registration copies the config, immutable handoff, completion contract, handoff metadata/digest, and each probe manifest into the runtime directory. Optional approval grants on sequence 1 are bound to the project, root sequence, root handoff digest, named gates, and reason. It ends paused and makes no model call:
 
 ```powershell
-solluna register --config .\project.toml --handoff .\handoff.md
+solluna register --config .\project.toml --handoff .\handoff.md `
+  --completion-contract .\completion-contract.json `
+  --approve-gate credential-bootstrap --approve-gate rollback `
+  --approval-reason "bounded pilot authorization"
 solluna preflight example --json
 solluna status example --json
 ```
 
 Config replacement requires `--replace-config`, a paused project, and no active run.
+
+The registered completion contract names a JSON artifact, its detached signature, and the required final JSON subset. `COMPLETE` requires both files, recorded SHA-256 values, a clean Git worktree, and passing focused/full verification. Review decisions are persisted as prepared transactions; restart recovery materializes the exact continuation and receipts before replacing state, then reconciles the single event and applied marker idempotently.
 
 ## Integrity-pinned evidence probes
 

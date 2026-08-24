@@ -12,7 +12,7 @@ from solluna.contracts import APPROVED_LEASES, ProjectStatus
 
 def _write_config(path: Path, work_root: Path, read_root: Path, extra: str = "") -> Path:
     path.write_text(
-        f'''schema_version = 1
+        f'''schema_version = 2
 
 [project]
 project_id = "fixture"
@@ -20,7 +20,7 @@ work_root = "{work_root.as_posix()}"
 read_only_roots = ["{read_root.as_posix()}"]
 initial_status = "PAUSED"
 external_writes_allowed = true
-luna_sandbox = "danger-full-access"
+luna_permission_profile = ":danger-full-access"
 web_search_enabled = true
 spending_allowed = false
 luna_model = "gpt-5.6-luna"
@@ -34,10 +34,30 @@ stalled_progress_seconds = 1800
 graceful_stop_seconds = 120
 max_changed_files = 200
 max_changed_bytes = 52428800
-max_runs_per_day = 6
+max_luna_starts_per_day = 6
+mandatory_review_reserve_tokens = 300000
 max_tokens_per_day = 1000000
-max_tokens_per_run = 300000
+max_tokens_per_model_phase = 300000
 checkpoint_path = ".solluna/checkpoint.json"
+
+[project.verification]
+adapter = "pester"
+powershell_command = "pwsh"
+powershell_major = 7
+pester_version = "5.6.1"
+probe_timeout_seconds = 60
+
+[[project.verification.suites]]
+id = "focused"
+paths = ["tests"]
+full_name_filters = ["focused"]
+timeout_seconds = 60
+
+[[project.verification.suites]]
+id = "full"
+paths = ["tests"]
+full_name_filters = []
+timeout_seconds = 120
 {extra}
 ''',
         encoding="utf-8",
@@ -67,10 +87,10 @@ def test_load_project_config_resolves_strict_safety_contract(tmp_path: Path, git
     "replacement, message",
     [
         ("external_writes_allowed = true", "external_writes_allowed = false"),
-        ("luna_sandbox = \"danger-full-access\"", "luna_sandbox = \"read-only\""),
+        ("luna_permission_profile = \":danger-full-access\"", "luna_permission_profile = \":read-only\""),
         ("spending_allowed = false", "spending_allowed = true"),
         ("lease_options = [30, 60, 90, 180, 240]", "lease_options = [45]"),
-        ("max_runs_per_day = 6", "max_runs_per_day = 0"),
+        ("max_luna_starts_per_day = 6", "max_luna_starts_per_day = 0"),
         ("initial_status = \"PAUSED\"", "initial_status = \"IDLE\""),
     ],
 )
@@ -92,7 +112,10 @@ def test_repository_only_luna_policy_remains_available(tmp_path: Path, git_repo:
     path = _write_config(tmp_path / "project.toml", git_repo, read_root)
     content = path.read_text(encoding="utf-8")
     content = content.replace("external_writes_allowed = true", "external_writes_allowed = false")
-    content = content.replace('luna_sandbox = "danger-full-access"', 'luna_sandbox = "workspace-write"')
+    content = content.replace(
+        'luna_permission_profile = ":danger-full-access"',
+        'luna_permission_profile = ":workspace"',
+    )
     path.write_text(content, encoding="utf-8")
 
     config = load_project_config(path)
@@ -102,8 +125,10 @@ def test_repository_only_luna_policy_remains_available(tmp_path: Path, git_repo:
 
 
 def test_load_project_config_rejects_unknown_and_overlapping_roots(tmp_path: Path, git_repo: Path) -> None:
+    read_root = tmp_path / "reference"
+    read_root.mkdir()
     with pytest.raises(ValueError, match="unknown"):
-        load_project_config(_write_config(tmp_path / "unknown.toml", git_repo, tmp_path, "mystery = 1"))
+        load_project_config(_write_config(tmp_path / "unknown.toml", git_repo, read_root, "mystery = 1"))
 
     nested = git_repo / "reference"
     nested.mkdir()

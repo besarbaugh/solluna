@@ -72,5 +72,23 @@ def read_state(path: Path, expected_project_id: str) -> ProjectState:
     unknown = set(data) - set(ProjectState.__dataclass_fields__)
     if unknown:
         raise ValueError(f"unknown state fields: {sorted(unknown)}")
-    data["status"] = ProjectStatus(data["status"])
-    return ProjectState(**data)
+    state = ProjectState()
+    for key, value in data.items():
+        if key == "status":
+            value = ProjectStatus(value)
+        setattr(state, key, value)
+    if state.daily_tokens <= 0 and not data.get("daily_tokens"):
+        metrics_path = path.parent / "metrics.jsonl"
+        if metrics_path.exists():
+            total = 0
+            complete = True
+            for entry in read_jsonl(metrics_path):
+                raw_input = entry.get("input_tokens")
+                raw_output = entry.get("output_tokens")
+                if isinstance(raw_input, int) and isinstance(raw_output, int):
+                    total += raw_input + raw_output
+                else:
+                    complete = False
+            if complete:
+                state.daily_tokens = total
+    return state

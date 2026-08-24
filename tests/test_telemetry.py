@@ -180,7 +180,7 @@ def test_run_monitor_rejects_malformed_checkpoint_and_forbidden_effect_event(
     checkpoint.write_text("{}", encoding="utf-8")
     events = tmp_path / "events.jsonl"
     monitor = RunMonitor(config, "run-1", events, checkpoint)
-    assert monitor.sample(force=True) == "invalid-checkpoint"
+    assert monitor.sample(force=True) == "invalid-checkpoint:schema-pointer"
     checkpoint.unlink()
     events.write_text(json.dumps({"type": "warning", "external_effect_warning": True}) + "\n", encoding="utf-8")
     monitor = RunMonitor(config, "run-1", events, checkpoint)

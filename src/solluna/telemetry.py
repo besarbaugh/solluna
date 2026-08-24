@@ -6,6 +6,7 @@ import math
 import os
 import re
 import statistics
+from datetime import UTC, datetime, timedelta
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -109,7 +110,7 @@ def detect_warnings(snapshot: RunSnapshot, config: ProjectConfig) -> list[str]:
         warnings.append("path-outside-root")
     if snapshot.changed_files > config.max_changed_files or snapshot.changed_bytes > config.max_changed_bytes:
         warnings.append("excessive-change")
-    if snapshot.observed_tokens > config.max_tokens_per_run:
+    if snapshot.observed_tokens > config.max_tokens_per_model_phase:
         warnings.append("token-limit")
     if snapshot.external_effect_warning:
         warnings.append("forbidden-effect")
@@ -133,7 +134,6 @@ def summarize_history(metrics: list[dict[str, Any]]) -> dict[str, int | float]:
     minutes = sorted(float(item.get("actual_minutes", 0)) for item in metrics)
     tokens = sorted(
         int(item.get("input_tokens", 0))
-        + int(item.get("cached_input_tokens", 0))
         + int(item.get("output_tokens", 0))
         for item in metrics
     )
@@ -167,13 +167,20 @@ def git_head(root: Path) -> str:
     return completed.stdout.strip()
 
 
-def git_diff_snapshot(root: Path) -> tuple[int, int, tuple[Path, ...]]:
+def git_diff_snapshot(root: Path, baseline: str | None = None) -> tuple[int, int, tuple[Path, ...]]:
+    if baseline:
+        committed = subprocess.run(
+            ["git", "-C", str(root), "diff", "--name-only", baseline, "HEAD"],
+            check=True, capture_output=True, text=True,
+        ).stdout.splitlines()
+    else:
+        committed = []
     status = subprocess.run(
         ["git", "-C", str(root), "status", "--porcelain=v1", "-z"],
         check=True,
         capture_output=True,
     ).stdout.decode("utf-8", errors="replace")
-    names: list[str] = []
+    names: list[str] = list(committed)
     entries = [entry for entry in status.split("\0") if entry]
     index = 0
     while index < len(entries):
@@ -182,7 +189,7 @@ def git_diff_snapshot(root: Path) -> tuple[int, int, tuple[Path, ...]]:
         if entry[:2] in {"R ", "C ", "RM", "CM"} and index + 1 < len(entries):
             index += 1
         index += 1
-    paths = tuple((root / name).resolve(strict=False) for name in names)
+    paths = tuple(dict.fromkeys((root / name).resolve(strict=False) for name in names))
     total_bytes = sum(path.stat().st_size for path in paths if path.exists() and path.is_file())
     return len(paths), total_bytes, paths
 
@@ -214,22 +221,40 @@ class RunMonitor:
             return None
         try:
             content = self.checkpoint_path.read_bytes()
+            if content.startswith(b"\xef\xbb\xbf"):
+                return "invalid-checkpoint:bom"
             digest = hashlib.sha256(content).hexdigest()
-            value = validate_checkpoint(json.loads(content.decode("utf-8")))
+            try:
+                text = content.decode("utf-8")
+            except UnicodeDecodeError:
+                return "invalid-checkpoint:invalid-utf8"
+            try:
+                value = validate_checkpoint(json.loads(text))
+            except json.JSONDecodeError:
+                return "invalid-checkpoint:malformed-json"
+            except Exception:
+                return "invalid-checkpoint:schema-pointer"
             if value["run_id"] != self.run_id:
-                return "invalid-checkpoint"
+                return "invalid-checkpoint:run-id-mismatch"
             sequence = int(value["sequence"])
+            try:
+                timestamp = value["timestamp_utc"].rstrip("Z") + "+00:00"
+                parsed = datetime.fromisoformat(timestamp)
+            except (TypeError, ValueError, AttributeError):
+                return "invalid-checkpoint:timestamp-error"
+            if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
+                return "invalid-checkpoint:timestamp-error"
             if self._checkpoint_digest is not None and digest != self._checkpoint_digest and sequence <= self.checkpoint_sequence:
-                return "invalid-checkpoint"
+                return "invalid-checkpoint:nonmonotonic-sequence"
             if sequence < self.checkpoint_sequence:
-                return "invalid-checkpoint"
+                return "invalid-checkpoint:nonmonotonic-sequence"
             if sequence > self.checkpoint_sequence:
                 self.checkpoint_sequence = sequence
                 self.last_progress = float(self.clock())
             self._checkpoint_digest = digest
             return None
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValidationError, ValueError, TypeError):
-            return "invalid-checkpoint"
+        except (OSError, ValidationError, ValueError, TypeError):
+            return "invalid-checkpoint:missing-data"
 
     def sample(self, *, force: bool = False) -> str | None:
         now = float(self.clock())
@@ -262,7 +287,7 @@ class RunMonitor:
             seconds_since_progress=now - self.last_progress,
             normalized_error_counts=parsed.normalized_error_counts,
             changed_paths=tuple([*changed_paths, *event_paths]),
-            observed_tokens=sum(parsed.usage.values()),
+            observed_tokens=parsed.usage["input_tokens"] + parsed.usage["output_tokens"],
             external_effect_warning=external_effect,
         )
         warnings = detect_warnings(snapshot, self.config)

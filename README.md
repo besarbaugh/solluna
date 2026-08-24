@@ -1,6 +1,6 @@
 # SolLuna Supervisor
 
-SolLuna 0.2.0 is a Windows-only durable supervisor for one bounded, fresh Luna implementation handoff followed by mandatory read-only Sol review. Deterministic Python—not either model—owns state, queues, budgets, process leases, integrity checks, recovery, and operator gates.
+SolLuna 0.3.0 is a Windows-only durable supervisor for one bounded, fresh Luna implementation handoff followed by mandatory read-only Sol review. Deterministic Python—not either model—owns state, queues, budgets, process leases, integrity checks, recovery, commit evidence, and operator gates.
 
 Projects register `PAUSED`. SolLuna never self-hosts its own development or resumes a model session. Each strict project configuration chooses Luna's `workspace-write` repository lane or an explicit `danger-full-access` external-operations lane and may enable web search. Sol stays filesystem `read-only` as product owner, architect, and mandatory reviewer. External spending is always forbidden.
 
@@ -11,7 +11,7 @@ Build a wheel, create the pinned environment, and install the wheel rather than 
 ```powershell
 uv build --wheel
 uv venv --python 3.11.15 .venv
-uv pip install --python .venv\Scripts\python.exe (Get-ChildItem dist\solluna-0.2.0-*.whl | Select-Object -First 1).FullName
+uv pip install --python .venv\Scripts\python.exe (Get-ChildItem dist\solluna-0.3.0-*.whl | Select-Object -First 1).FullName
 .\.venv\Scripts\solluna.exe --help
 ```
 
