@@ -1,6 +1,6 @@
 # SolLuna Supervisor
 
-SolLuna 0.2.0 is a Windows-only durable supervisor for one bounded, fresh Luna implementation handoff followed by mandatory read-only Sol review. Deterministic Python—not either model—owns state, queues, budgets, process leases, integrity checks, recovery, and operator gates.
+SolLuna 0.2.1 is a Windows-only durable supervisor for one bounded, fresh Luna implementation handoff followed by mandatory read-only Sol review. Deterministic Python—not either model—owns state, queues, budgets, process leases, integrity checks, recovery, commit evidence, and operator gates.
 
 Projects register `PAUSED`. SolLuna never self-hosts its own development or resumes a model session. Each strict project configuration chooses Luna's `workspace-write` repository lane or an explicit `danger-full-access` external-operations lane and may enable web search. Sol stays filesystem `read-only` as product owner, architect, and mandatory reviewer. External spending is always forbidden.
 
