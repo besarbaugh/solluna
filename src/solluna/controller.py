@@ -51,6 +51,16 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
+def _commits_between(root: Path, baseline: str | None) -> list[str]:
+    if not baseline:
+        return []
+    completed = __import__("subprocess").run(
+        ["git", "-C", str(root), "rev-list", "--reverse", f"{baseline}..HEAD"],
+        check=True, capture_output=True, text=True,
+    )
+    return [line for line in completed.stdout.splitlines() if line]
+
+
 class Controller:
     def __init__(self, runtime_root: Path, project_id: str, *, runner: Runner = run_invocation):
         self.runtime_root = runtime_root
@@ -138,13 +148,22 @@ class Controller:
             self._transition(state, ProjectStatus.RECOVERING, reason)
             return state
 
-    def enqueue(self, markdown: Path) -> Path:
+    def enqueue(
+        self,
+        markdown: Path,
+        *,
+        approval_gates: tuple[str, ...] = (),
+        approval_reason: str | None = None,
+    ) -> Path:
         content = markdown.resolve(strict=True).read_text(encoding="utf-8")
         with self._lock("enqueue"):
             state = self.status()
             if state.status not in {ProjectStatus.PAUSED, ProjectStatus.IDLE}:
                 raise ValueError("handoffs can be enqueued only while paused or idle")
-            path = enqueue_text(self.project_dir, state, content, markdown.name)
+            path = enqueue_text(
+                self.project_dir, state, content, markdown.name,
+                approval_gates=approval_gates, approval_reason=approval_reason,
+            )
             self._save(state)
             return path
 
@@ -212,7 +231,16 @@ class Controller:
     def _review_evidence(
         self, state: ProjectState, run_dir: Path, luna_result: dict[str, Any] | None
     ) -> dict[str, Any]:
-        changed_files, changed_bytes, changed_paths = git_diff_snapshot(self.config.work_root)
+        changed_files, changed_bytes, changed_paths = git_diff_snapshot(
+            self.config.work_root, state.baseline_head
+        )
+        state.final_head = git_head(self.config.work_root)
+        state.commit_range = (
+            f"{state.baseline_head}..{state.final_head}" if state.baseline_head else None
+        )
+        state.clean_tree = not bool(git_diff_snapshot(self.config.work_root)[0])
+        state.change_stats = {"files": changed_files, "bytes": changed_bytes}
+        state.pending_commit_hashes = _commits_between(self.config.work_root, state.baseline_head)
         metrics = read_jsonl(self.project_dir / "metrics.jsonl")
         return {
             "run_id": state.active_run_id,
@@ -221,6 +249,13 @@ class Controller:
             "changed_files": changed_files,
             "changed_bytes": changed_bytes,
             "changed_paths": [str(path) for path in changed_paths],
+            "baseline_head": state.baseline_head,
+            "final_head": state.final_head,
+            "commit_range": state.commit_range,
+            "clean_tree": state.clean_tree,
+            "change_stats": state.change_stats,
+            "pending_commit_hashes": state.pending_commit_hashes,
+            "accepted_commit_hashes": state.accepted_commit_hashes,
             "history": summarize_history(metrics[-20:]),
         }
 
@@ -236,6 +271,9 @@ class Controller:
         state.queue_digest = None
         state.review_required = False
         state.stop_requested = False
+        state.active_handoff_digest = None
+        state.active_approval_gates = []
+        state.active_approval_reason = None
 
     def _apply_review_decision(
         self, state: ProjectState, decision: dict[str, Any], source_sequence: int
@@ -243,6 +281,10 @@ class Controller:
         verdict = decision["verdict"]
         state.last_verdict = verdict
         state.queue_cursor = max(state.queue_cursor, source_sequence)
+        if verdict in {"ACCEPT", "COMPLETE"}:
+            state.accepted_commit_hashes = list(dict.fromkeys(
+                state.accepted_commit_hashes + state.pending_commit_hashes
+            ))
         if verdict == "COMPLETE":
             self._clear_active(state)
             self._transition(state, ProjectStatus.COMPLETE, "Sol accepted project completion")
@@ -310,6 +352,10 @@ class Controller:
             state.active_role = "sol-size"
             state.queue_path = str(handoff_path)
             state.queue_digest = digest
+            meta = json.loads(handoff_path.with_suffix(".meta.json").read_text(encoding="utf-8"))
+            state.active_handoff_digest = digest
+            state.active_approval_gates = list(meta.get("approval_gates", []))
+            state.active_approval_reason = meta.get("approval_reason")
             self._transition(state, ProjectStatus.SOL_SIZING, "size next immutable handoff")
             size_evidence = {
                 "handoff_path": str(handoff_path),
@@ -339,6 +385,17 @@ class Controller:
             lease = decision["lease_minutes"]
             bounded_handoff = decision["next_handoff_markdown"]
             atomic_write_bytes(run_dir / "handoff.md", bounded_handoff.encode("utf-8"), replace=False)
+            if state.active_approval_gates:
+                atomic_write_json(run_dir / "approval-consumption.json", {
+                    "handoff_sha256": digest,
+                    "gates": state.active_approval_gates,
+                    "reason": state.active_approval_reason,
+                    "consumed_utc": _utc_now(),
+                })
+                state.consumed_approval_gates = list(dict.fromkeys(
+                    state.consumed_approval_gates + state.active_approval_gates
+                ))
+                self._save(state)
             state.active_role = "luna"
             self._transition(state, ProjectStatus.READY, f"approved {lease}-minute lease")
             try:
@@ -404,6 +461,8 @@ class Controller:
                 and state.retry_count < 1
                 and state.daily_runs < self.config.max_runs_per_day
                 and git_worktree_digest(self.config.work_root) == state.baseline_worktree_digest
+                and git_head(self.config.work_root) == state.baseline_head
+                and not state.active_approval_gates
             )
             if safe_retry:
                 state.retry_count += 1

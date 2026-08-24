@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import load_project_config
-from .contracts import EvidenceProbe, ProjectConfig, ProjectState, ProjectStatus
+from .contracts import APPROVED_GATES, EvidenceProbe, ProjectConfig, ProjectState, ProjectStatus
 from .evidence import validate_probe
 from .locks import ProjectLock
 from .storage import atomic_write_bytes, atomic_write_json, read_state
@@ -55,7 +55,15 @@ def _slug(value: str) -> str:
     return result[:60] or "handoff"
 
 
-def _write_queue_item(project_dir: Path, sequence: int, source_name: str, content: bytes) -> tuple[Path, str]:
+def _write_queue_item(
+    project_dir: Path,
+    sequence: int,
+    source_name: str,
+    content: bytes,
+    *,
+    approval_gates: tuple[str, ...] = (),
+    approval_reason: str | None = None,
+) -> tuple[Path, str]:
     if not content or len(content) > MAX_HANDOFF_BYTES:
         raise ValueError("handoff must contain 1 to 24,000 bytes")
     try:
@@ -75,6 +83,8 @@ def _write_queue_item(project_dir: Path, sequence: int, source_name: str, conten
             "sha256": digest,
             "byte_length": len(content),
             "created_utc": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            "approval_gates": list(approval_gates),
+            "approval_reason": approval_reason,
         },
     )
     return handoff_path, digest
@@ -212,9 +222,26 @@ def next_queue_item(project_dir: Path, cursor: int) -> tuple[int, Path, str] | N
     return sequence, handoff, digest
 
 
-def enqueue_text(project_dir: Path, state: ProjectState, content: str, source_name: str) -> Path:
+def enqueue_text(
+    project_dir: Path,
+    state: ProjectState,
+    content: str,
+    source_name: str,
+    *,
+    approval_gates: tuple[str, ...] = (),
+    approval_reason: str | None = None,
+) -> Path:
+    if any(gate not in APPROVED_GATES for gate in approval_gates):
+        raise ValueError(f"unsupported approval gate: {next(g for g in approval_gates if g not in APPROVED_GATES)}")
+    if (approval_gates and not approval_reason) or (
+        approval_reason is not None and not approval_reason.strip()
+    ):
+        raise ValueError("approval reason is required when approval gates are supplied")
     sequence = state.queue_sequence + 1
-    path, digest = _write_queue_item(project_dir, sequence, source_name, content.encode("utf-8"))
+    path, digest = _write_queue_item(
+        project_dir, sequence, source_name, content.encode("utf-8"),
+        approval_gates=approval_gates, approval_reason=approval_reason,
+    )
     state.queue_sequence = sequence
     state.queue_path = str(path)
     state.queue_digest = digest

@@ -34,6 +34,8 @@ def _parser() -> argparse.ArgumentParser:
     enqueue = commands.add_parser("enqueue")
     enqueue.add_argument("project")
     enqueue.add_argument("markdown", type=Path)
+    enqueue.add_argument("--approve-gate", action="append", default=[])
+    enqueue.add_argument("--approval-reason")
     for name in ("pause", "unpause", "retry-review"):
         command = commands.add_parser(name)
         command.add_argument("project")
@@ -95,7 +97,11 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(value, indent=2, sort_keys=True) if args.json else markdown, end="" if not args.json else "\n")
             return 0
         if args.command == "enqueue":
-            controller.enqueue(args.markdown)
+            controller.enqueue(
+                args.markdown,
+                approval_gates=tuple(args.approve_gate),
+                approval_reason=args.approval_reason,
+            )
             return 0
         if args.command == "pause":
             controller.pause(args.reason)

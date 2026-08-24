@@ -47,3 +47,13 @@ def test_cli_errors_return_three_without_traceback(tmp_path: Path, monkeypatch, 
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     assert main(["status", "missing", "--json"]) == 3
     assert "missing" in capsys.readouterr().err
+
+
+def test_enqueue_requires_reason_for_approval_gate(tmp_path: Path, git_repo: Path, monkeypatch, capsys) -> None:
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    handoff = _commit_handoff(git_repo)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    assert main(["register", "--config", str(_config(tmp_path / "project.toml", git_repo, reference)), "--handoff", str(handoff)]) == 0
+    assert main(["enqueue", "pilot", str(handoff), "--approve-gate", "product-key"]) == 3
+    assert "approval reason" in capsys.readouterr().err

@@ -167,13 +167,20 @@ def git_head(root: Path) -> str:
     return completed.stdout.strip()
 
 
-def git_diff_snapshot(root: Path) -> tuple[int, int, tuple[Path, ...]]:
+def git_diff_snapshot(root: Path, baseline: str | None = None) -> tuple[int, int, tuple[Path, ...]]:
+    if baseline:
+        committed = subprocess.run(
+            ["git", "-C", str(root), "diff", "--name-only", baseline, "HEAD"],
+            check=True, capture_output=True, text=True,
+        ).stdout.splitlines()
+    else:
+        committed = []
     status = subprocess.run(
         ["git", "-C", str(root), "status", "--porcelain=v1", "-z"],
         check=True,
         capture_output=True,
     ).stdout.decode("utf-8", errors="replace")
-    names: list[str] = []
+    names: list[str] = list(committed)
     entries = [entry for entry in status.split("\0") if entry]
     index = 0
     while index < len(entries):
@@ -182,7 +189,7 @@ def git_diff_snapshot(root: Path) -> tuple[int, int, tuple[Path, ...]]:
         if entry[:2] in {"R ", "C ", "RM", "CM"} and index + 1 < len(entries):
             index += 1
         index += 1
-    paths = tuple((root / name).resolve(strict=False) for name in names)
+    paths = tuple(dict.fromkeys((root / name).resolve(strict=False) for name in names))
     total_bytes = sum(path.stat().st_size for path in paths if path.exists() and path.is_file())
     return len(paths), total_bytes, paths
 

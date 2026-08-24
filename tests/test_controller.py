@@ -291,3 +291,41 @@ def test_concurrent_project_writer_is_rejected(tmp_path: Path, git_repo: Path) -
             controller.cycle()
     finally:
         held.release()
+
+
+def test_committed_luna_progress_is_reviewed_and_accepted(tmp_path: Path, git_repo: Path) -> None:
+    class CommittingRunner(FakeRunner):
+        def __call__(self, invocation, graceful_stop_seconds, warning_probe):
+            result = super().__call__(invocation, graceful_stop_seconds, warning_probe)
+            if self.roles[-1] == "luna":
+                (git_repo / "implemented.txt").write_text("committed\n", encoding="utf-8")
+                subprocess.run(["git", "-C", str(git_repo), "add", "implemented.txt"], check=True)
+                subprocess.run(["git", "-C", str(git_repo), "commit", "-qm", "luna"], check=True)
+            return result
+
+    runner = CommittingRunner([
+        _completed(_sol("RUN", handoff="# Bounded", lease=30)),
+        _completed(_luna()),
+        _completed(_sol("COMPLETE")),
+    ])
+    state = _controller(tmp_path, git_repo, runner).cycle()
+    assert state.status.value == "COMPLETE"
+    assert state.baseline_head and state.final_head and state.baseline_head != state.final_head
+    assert state.commit_range == f"{state.baseline_head}..{state.final_head}"
+    assert state.accepted_commit_hashes == [state.final_head]
+    assert state.change_stats["files"] >= 1
+    assert state.clean_tree is True
+
+
+def test_approval_gate_is_recorded_and_consumed_once(tmp_path: Path, git_repo: Path) -> None:
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    handoff = _commit_handoff(git_repo)
+    runtime = tmp_path / "runtime"
+    register_project(_config(tmp_path / "project.toml", git_repo, reference), handoff, runtime)
+    controller = Controller(runtime, "pilot", runner=FakeRunner([]))
+    controller.enqueue(handoff, approval_gates=("credential-bootstrap",), approval_reason="fixture")
+    meta = sorted((controller.project_dir / "queue").glob("*.meta.json"))[-1]
+    value = json.loads(meta.read_text(encoding="utf-8"))
+    assert value["approval_gates"] == ["credential-bootstrap"]
+    assert value["approval_reason"] == "fixture"

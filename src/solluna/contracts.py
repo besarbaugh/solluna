@@ -7,6 +7,12 @@ from typing import Any
 
 
 APPROVED_LEASES = (30, 60, 90, 180, 240)
+APPROVED_GATES = (
+    "credential-bootstrap",
+    "product-key",
+    "production-cutover",
+    "rollback",
+)
 
 
 class ProjectStatus(StrEnum):
@@ -83,6 +89,16 @@ class ProjectState:
     queue_path: str | None = None
     baseline_head: str | None = None
     baseline_worktree_digest: str | None = None
+    final_head: str | None = None
+    pending_commit_hashes: list[str] = field(default_factory=list)
+    accepted_commit_hashes: list[str] = field(default_factory=list)
+    commit_range: str | None = None
+    clean_tree: bool | None = None
+    change_stats: dict[str, int] = field(default_factory=dict)
+    active_handoff_digest: str | None = None
+    active_approval_gates: list[str] = field(default_factory=list)
+    active_approval_reason: str | None = None
+    consumed_approval_gates: list[str] = field(default_factory=list)
     retry_count: int = 0
     revision_count: int = 0
     review_attempts: int = 0
